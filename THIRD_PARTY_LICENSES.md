@@ -23,10 +23,11 @@ reproduce the assets.
   <https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer>
 * **Licence**: (c) Esri and its licensors. **Use is permitted with attribution;
   the imagery itself may NOT be redistributed as a dataset.**
-* **Consequence**: `assets/terrain/terrain_albedo.png` is listed in
-  `.gitignore` and is never committed. Raw tiles under `assets/_cache/` are
-  gitignored as well. Anyone cloning this repository must generate the texture
-  locally.
+* **Consequence**: `assets/terrain/terrain_albedo*.png` and
+  `assets/terrain/terrain_albedo*.jpg` (the full mosaic and every
+  resolution/format derivative) are listed in `.gitignore` and are never
+  committed. Raw tiles under `assets/_cache/` are gitignored as well. Anyone
+  cloning this repository must generate the texture locally.
 * **Reproduce**: `python tools/fetch_imagery.py`
   (fetches zoom-18 tiles, ~0.4 m/px at this latitude, and resamples a 3 km
   patch to 2048x2048)
