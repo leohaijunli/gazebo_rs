@@ -5,6 +5,8 @@
 
 > 代码与注释以英文为主，本 README 使用中文。第三方数据来源与许可见 [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)。
 
+> **Docker 一体化镜像**：根目录 [`Dockerfile`](Dockerfile) 基于 PX4 官方镜像 `px4io/px4-dev:v1.18.0`，将本程序、PX4 SITL、JSBSim 与任务脚本打包进同一个镜像，见 [6.6 Docker 一体化镜像](#66-docker-一体化镜像gazebo-rs--px4-官方镜像)。
+
 ---
 
 ## 1. 主要功能
@@ -65,7 +67,7 @@
 
 ## 4. 自动任务流程
 
-`logs/sweep_land.py`（同时解码并转发 PX4 状态给 HUD）与 `logs/run_full_mission.sh` 配合完成：
+`mission/sweep_land.py`（同时解码并转发 PX4 状态给 HUD）与 `mission/run_mission.sh`（容器内）或本机的 `logs/run_full_mission.sh` 配合完成：
 
 1. **起飞**：`MIS_TAKEOFF_ALT=20`，通过 `px4-commander` 解锁并起飞，脚本等待高度 > 17 m。
 2. **盘旋（OFFBOARD）**：切入 OFFBOARD，在 20 m 高度以 20 m 半径绕起飞点盘旋 20 s（线速度 5 m/s）。
@@ -99,6 +101,12 @@ HUD 在 5 s 内没有收到新状态时显示 `PX4 NO LINK`。
 ```
 gazebo-rs/
 ├─ Cargo.toml / Cargo.lock
+├─ Dockerfile / .dockerignore  # 多阶段构建：gazebo-rs + PX4 官方镜像（见 6.6）
+├─ docker/entrypoint.sh        # 容器启动脚本：sim / mission / gazebo / verify / shell
+├─ mission/
+│  ├─ run_mission.sh           # 容器内完整任务编排
+│  ├─ sweep_land.py            # OFFBOARD 任务 + PX4 状态中继
+│  └─ verify_sweep.py          # CSV 任务结果校验
 ├─ config/px4_sitl.json        # 仿真配置：dt、home、UDP/TCP 端口、JSBSim F450 quad_x
 ├─ src/
 │  ├─ lib.rs                   # 仿真核心库导出
@@ -118,7 +126,7 @@ gazebo-rs/
 ├─ assets/
 │  ├─ aircraft/iris.stl        # 四旋翼 STL
 │  └─ terrain/                 # 高度图、法线、元数据（albedo.png 不入库，见许可）
-├─ logs/                       # 运行日志、录制脚本、任务脚本（.gitignore）
+├─ logs/                       # 本机运行日志、录制脚本、旧任务脚本（.gitignore）
 └─ THIRD_PARTY_LICENSES.md
 ```
 
@@ -186,7 +194,71 @@ bash logs/run_full_mission.sh        # 在 WSL 中
 - 扫掠覆盖 5 条航线、覆盖网格单元数 ≥ 42；
 - 最终位置距起飞点距离 < 1 m。
 
-它也可用于快速检查一次任务是否满足上述几何/状态约束。
+它也可用于快速检查一次任务是否满足上述几何/状态约束。仓库内同一脚本位于 `mission/verify_sweep.py`，默认读取 `$GZ_LOG_DIR/px4_sitl.csv`（未设置时为 `/opt/gazebo-rs/logs/px4_sitl.csv`），也可传入 CSV 路径作为参数。
+
+### 6.6 Docker 一体化镜像（gazebo-rs + PX4 官方镜像）
+
+`Dockerfile` 以 PX4 官方开发镜像 `px4io/px4-dev:v1.18.0`（Ubuntu 24.04）为运行时基础镜像，把 gazebo-rs 与 PX4 SITL 打进同一个镜像：
+
+- **构建阶段**：`rust:1.99-bookworm` 中编译 `gazebo-rs` release 二进制；工作目录固定为 `/opt/gazebo-rs`，与运行时路径一致（程序按编译期 `CARGO_MANIFEST_DIR` 解析 `assets/`、`config/`、`.venv/` 和 `logs/`）。
+- **运行时阶段**：
+  - 从 PX4 同一 `v1.18.0` tag 源码编译 `px4_sitl_default`，只保留运行所需的 `bin/ etc/ ROMFS/ rootfs/ events/`（约 50 MB）到 `/opt/px4`；
+  - 创建 `/opt/gazebo-rs/.venv`，安装 `jsbsim==1.3.3`、`numpy`、`pillow`（供 JSBSim 桥和地形影像下载脚本使用）；
+  - 安装 Bevy/wgpu 运行时库、`xvfb`、Mesa lavapipe 软件 Vulkan 驱动（`mesa-vulkan-drivers`）等；
+  - 复制 `gazebo-rs` 二进制、`config/`、`assets/`、`python/`、`tools/`、`mission/`、`docker/`。
+
+构建（在仓库根目录；需要 BuildKit，即 `docker buildx` 或 `DOCKER_BUILDKIT=1`）：
+
+```bash
+docker buildx build --load -t gazebo-rs-px4 .
+```
+
+> 首次构建需要拉取 `px4io/px4-dev:v1.18.0` 与 Rust 镜像，并分别编译 Rust（Bevy release）与 PX4 SITL，耗时较长；内存较少的机器可通过 `--build-arg PX4_BUILD_JOBS=4 --build-arg CARGO_BUILD_JOBS=4` 降低并行度。
+
+运行模式（`docker run` 的第一个参数）：
+
+| 模式 | 说明 |
+| --- | --- |
+| `sim`（默认） | gazebo-rs 窗口 + PX4 SITL（通过 HIL 连接，待命，不自动起飞） |
+| `mission` | gazebo-rs + 自动完整任务（起飞→盘旋→扫掠→返航→降落→上锁）；结束后保持画面 `GZ_HOLD_SEC` 秒（默认 3，设为 0 关闭）再退出 |
+| `gazebo` | 仅运行 gazebo-rs（无 PX4，HUD 显示 `PX4 NO LINK`） |
+| `verify` | 运行 `mission/verify_sweep.py` 校验 `$GZ_LOG_DIR/px4_sitl.csv`（可追加 CSV 路径参数） |
+| `shell` / `bash` | 进入容器内交互式 bash（配合 `-it`） |
+| 其他命令 | 直接 `exec` 执行，例如 `gazebo-rs-px4 bash -lc 'ls /opt/px4/bin'` |
+
+带窗口运行（Linux X11 桌面，或在 WSL2 的 WSLg 中执行）：
+
+```bash
+docker run --rm --network host \
+  -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix \
+  gazebo-rs-px4 sim
+```
+
+- **WSL2 / WSLg**：在 WSL 中执行上面命令，窗口会作为 WSLg 的 Linux 窗口显示在 Windows 桌面上（`DISPLAY` 通常为 `:0`，X11 socket 位于 `/tmp/.X11-unix`）。
+- **无头模式**：不转发显示（保持镜像默认 `DISPLAY=:99`）时，entrypoint 自动启动虚拟显示 `Xvfb :99`（默认 `1600x900x24`，可用 `GZ_XVFB_SCREEN` 覆盖），并借助 Mesa lavapipe 软件 Vulkan 渲染；gazebo-rs 在启动约 12 s / 16 s 时自动把截图写入 `logs/terrain_shot1.png`、`logs/terrain_shot2.png`。
+- **GPU**：容器默认用 CPU 软件渲染（lavapipe），速度较慢；可尝试透传宿主 GPU 设备（如 `--device /dev/dri`）并使用与宿主驱动匹配的 Vulkan ICD，但不同宿主/驱动的可用性不一。
+
+运行完整任务并保存日志/校验结果：
+
+```bash
+mkdir -p docker-logs
+docker run --rm --network host \
+  -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix \
+  -v "$PWD/docker-logs":/opt/gazebo-rs/logs \
+  gazebo-rs-px4 mission
+
+docker run --rm \
+  -v "$PWD/docker-logs":/opt/gazebo-rs/logs \
+  gazebo-rs-px4 verify
+```
+
+- 日志目录默认为 `/opt/gazebo-rs/logs`（可由 `-e GZ_LOG_DIR=...` 覆盖）：`px4_sitl.csv`（遥测 CSV）、`px4_mission_sweep.log`（PX4 控制台及任务日志）、`gazebo_rs.log`、`px4_sitl_console.log`、`terrain_shot*.png` 等。
+- 使用 `--network host`（或显式发布端口）后，PX4 常规 MAVLink GCS 端口 `UDP 18570+instance` 可与容器外地面站通信；gazebo-rs 使用 TCP `4560`（HIL）、TCP `18571`（状态中继）、UDP `14560`。
+- **Esri 影像许可**：`.dockerignore` 排除了 `assets/terrain/terrain_albedo*` 与 `assets/_cache/`，因此构建镜像时**不会把 Esri World Imagery 派生纹理打入镜像**。容器首次以 `sim`/`mission`/`gazebo` 启动时若缺少 `terrain_albedo.png`，entrypoint 会调用 `tools/fetch_imagery.py` 在容器内联网下载生成（`GZ_ALBEDO` 可指定其他文件名）；也可以在宿主机生成后单独挂载该文件，避免重复下载：
+  `-v "$PWD/assets/terrain/terrain_albedo.png":/opt/gazebo-rs/assets/terrain/terrain_albedo.png:ro`。
+- 可用 `--build-arg PX4_TAG=...`/`PX4_IMAGE=...`/`RUST_IMAGE=...` 替换基础镜像或 PX4 版本（需同时匹配 `px4io/px4-dev` 标签与对应 PX4 源码 tag）。
+
+> **本机验证（2026-12，WSL2 + Docker BuildKit，无 GPU/无头模式）**：镜像构建通过后，容器内实测 `gazebo` 无头模式约 3 s 完成 `simulation bound:`（llvmpipe 软件渲染，Bevy 使用 Vulkan CPU 后端），并在约 12 s / 16 s 自动生成 `terrain_shot1.png`、`terrain_shot2.png`；`sim` 模式 PX4 v1.18 SITL 经 HIL 约 6 s 进入 `Ready for takeoff`；`mission` 模式完整任务（起飞→盘旋→扫掠→返航→降落→上锁）约 170 s 结束、退出码 0，`verify` 校验 5/5 条航线、47 个 10 m 网格覆盖、终点高度 0.15 m、距起飞点 0.84 m、已上锁。截图触发不依赖帧率（`elapsed >= 时刻` 即触发一次），低帧率软渲染也不会漏拍。
 
 ---
 
@@ -234,7 +306,7 @@ bash logs/run_full_mission.sh        # 在 WSL 中
 
 ## 10. 已知限制
 
-- 任务/录制脚本包含本机固定路径（WSL `/home/dev/px4`、Windows 桌面录制区域等），迁移到其他机器需相应调整。
+- 本机 WSL 工作流脚本（`logs/run_full_mission.sh`、`logs/record_mission.ps1` 等）包含本机固定路径（WSL `/home/dev/px4`、Windows 桌面录制区域等），迁移到其他机器需相应调整；Docker 模式使用 `mission/` 与 `docker/entrypoint.sh`，容器内路径固定为 `/opt/px4`、`/opt/gazebo-rs`、`/opt/gazebo-rs/logs`，不依赖宿主机路径。
 - `record_mission.ps1` 依赖 Windows 桌面窗口捕获（ffmpeg `gdigrab`），要求窗口位于可见桌面内且未被其它窗口遮挡。
 - 轨迹只保留最近 1500 个点（0.5 m 间距 ≈ 750 m），完整任务后期最早的起飞段轨迹会逐渐淡出。
 - `logs/` 目录是本地运行/调试图层，正式分发包建议只保留源码、`tools/`、`config/`、`assets/` 中可再分发的数据与文档。

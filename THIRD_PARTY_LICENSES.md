@@ -28,6 +28,10 @@ reproduce the assets.
   resolution/format derivative) are listed in `.gitignore` and are never
   committed. Raw tiles under `assets/_cache/` are gitignored as well. Anyone
   cloning this repository must generate the texture locally.
+  The Docker build context (`.dockerignore`) excludes `assets/terrain/terrain_albedo*`
+  and `assets/_cache/` as well; the container entrypoint runs
+  `tools/fetch_imagery.py` at first launch instead of baking the mosaic into an
+  image layer.
 * **Reproduce**: `python tools/fetch_imagery.py`
   (fetches zoom-18 tiles, ~0.4 m/px at this latitude, and resamples a 3 km
   patch to 2048x2048)

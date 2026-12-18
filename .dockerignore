@@ -1,0 +1,20 @@
+# Local build artifacts and virtual environments
+target/
+.venv/
+.git/
+
+# Local run logs, recordings and screenshots (mission/ holds the tracked
+# mission scripts that used to live in logs/)
+logs/
+
+# Esri World Imagery may be used but NOT redistributed. Never bake the mosaic
+# (or any resolution/format derivative) or the raw tile cache into the image;
+# the entrypoint generates terrain_albedo.png on first launch, or the user can
+# bind-mount the host's assets/terrain directory.
+assets/terrain/terrain_albedo*
+assets/terrain/terrain_albedo*.jpg
+assets/_cache/
+
+# Editor / OS noise
+*.swp
+.DS_Store

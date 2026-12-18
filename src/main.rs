@@ -204,16 +204,20 @@ fn sync_aircraft_from_sim(
 }
 
 /// Capture a screenshot a couple of times so we can verify the rendered scene.
+/// Each shot is triggered exactly once when `elapsed >= at` (no narrow time
+/// window, so slow software rendering / low frame rates still fire it).
 fn auto_screenshot(
     time: Res<Time>,
     mut commands: Commands,
+    mut fired: Local<[bool; 2]>,
 ) {
     let t = time.elapsed_secs();
     // Screenshots go to <project>/logs (absolute, since the working dir varies).
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("logs");
     let shots: [(f32, &str); 2] = [(12.0, "terrain_shot1.png"), (16.0, "terrain_shot2.png")];
-    for (at, name) in shots {
-        if t >= at && t < at + 0.1 {
+    for (i, (at, name)) in shots.iter().enumerate() {
+        if !fired[i] && t >= *at {
+            fired[i] = true;
             let e = commands.spawn(Screenshot::primary_window()).id();
             let path = dir.join(name);
             commands.entity(e).observe(save_to_disk(path));
