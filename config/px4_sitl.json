@@ -1,0 +1,28 @@
+{
+  "dt": 0.004,
+  "home": {
+    "lat_deg": 48.55614,
+    "lon_deg": -123.38194,
+    "alt_msl": 19.0
+  },
+  "wind_ned_mps": [0.0, 0.0, 0.0],
+  "log_csv": "logs/px4_sitl.csv",
+  "vehicles": [
+    {
+      "name": "px4_quad",
+      "sysid": 1,
+      "compid": 1,
+      "udp_bind": "127.0.0.1:14560",
+      "input_mode": "hil",
+      "hil_failsafe_timeout_s": 2.0,
+      "px4_hil": {
+        "bind": "0.0.0.0:4560"
+      },
+      "fdm": {
+        "type": "jsbsim",
+        "model": "F450",
+        "control": "quad_x"
+      }
+    }
+  ]
+}

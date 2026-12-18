@@ -1,0 +1,23 @@
+# Build artifacts
+/target
+
+# Cached downloads (DEM + Sentinel-2 GeoTIFFs, Esri tiles) - large, reproducible
+assets/_cache/
+
+# Generated aerial mosaics. Esri World Imagery may be used but NOT redistributed,
+# so these files (and every resolution/format derivative) must never be
+# committed. Reproduce with:
+#   python tools/fetch_imagery.py
+assets/terrain/terrain_albedo*.png
+assets/terrain/terrain_albedo*.jpg
+
+# Local Python virtual environment (JSBSim bridge runtime)
+/.venv
+
+# Local run logs and screenshots
+logs/
+
+# Editor / OS noise
+*.bak
+Thumbs.db
+.DS_Store
