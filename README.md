@@ -312,6 +312,10 @@ docker run --rm \
 
 上述量级对应中端 MEMS/消费级 GPS；PX4 的 EKF2 会用其自带的传感器噪声矩阵处理这些误差，`Ready for takeoff` 前的预检也正常通过。
 
+> **实测（容器内，PX4 v1.18）**：`sensors.enabled=true` 下用下述保守参数组可完整跑通任务（起飞→盘旋→扫掠→返航→降落→上锁，退出码 0）：
+> `imu_acc {bias 0.005, scale 0.0005, noise 0.007, drift 1e-4}`，`imu_gyro {bias 2e-4, scale 2e-4, noise 7e-4, drift 5e-5}`，`baro {bias 1.0, scale 1e-4, noise 1.0, drift 5e-4}`，`mag {bias 0.001, scale 5e-4, noise 3e-4, drift 1e-4}`，`gps {pos 0.1, alt 0.2, vel 0.02, drift 0.002, sats 12, cog 0.2, period 0.2}`。
+> 更大的 bias/scale（尤其 IMU）会触发 PX4 v1.18 的 `Attitude failure (roll)` 或 `Compass 0 fault`；另外 `verify_sweep.py` 的扫掠窗口判定假设从 `(20,-30)` 角进入，若 loiter 终点不同可能显示 `sweep samples: 0`（不代表任务失败，CSV 路径/落地/上锁正常）。
+
 ---
 
 ## 8. 地形与坐标约定
