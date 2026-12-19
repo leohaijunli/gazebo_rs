@@ -17,6 +17,10 @@ assets/terrain/terrain_albedo*.jpg
 # Local run logs and screenshots
 logs/
 
+# Python bytecode cache
+__pycache__/
+*.pyc
+
 # Editor / OS noise
 *.bak
 Thumbs.db

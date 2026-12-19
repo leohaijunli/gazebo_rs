@@ -25,6 +25,7 @@ mod px4_status;
 
 use aircraft::{AircraftMarker, RingMarker};
 use hud::{TrailEnabled, TrailTracker};
+use terrain::TerrainSpec;
 
 /// Config path relative to the crate manifest dir.
 const CONFIG_PATH: &str = "config/px4_sitl.json";
@@ -251,6 +252,12 @@ fn setup(
 ) {
     let height = terrain::load_heightmap(&assets);
     let albedo = terrain::load_albedo(&assets);
+    // Terrain scale/pad come from terrain_meta.json (auto-downloaded per home);
+    // the trail needs the same scale to project the ground track correctly.
+    let spec = terrain::TerrainSpec::from_meta();
+    info!("terrain spec: patch={} m pad={} m radius={} m",
+          spec.patch_m, spec.pad_height, spec.pad_radius);
+    commands.insert_resource(spec);
     // The trail projects its ground track onto the real terrain height.
     commands.insert_resource(hud::TrailGround {
         height: height.clone(),
@@ -320,6 +327,7 @@ fn spawn_terrain_when_ready(
     mut materials: ResMut<Assets<StandardMaterial>>,
     images: Res<Assets<Image>>,
     mut handles: ResMut<TerrainHandles>,
+    spec: Res<TerrainSpec>,
 ) {
     if handles.spawned {
         return;
@@ -328,7 +336,7 @@ fn spawn_terrain_when_ready(
     let a = handles.albedo.clone();
     terrain::spawn_terrain_if_ready(
         &mut commands, &mut meshes, &mut materials, &images,
-        &h, &a, &mut handles.spawned,
+        &h, &a, &mut handles.spawned, &spec,
     );
 }
 

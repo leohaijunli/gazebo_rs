@@ -12,6 +12,7 @@ use mavlink::MavHeader;
 
 use crate::fdm::{FdmKind, FdmTelemetry, VehicleState};
 use crate::math::{quat_inverse_rotate, quat_to_euler, wrap_pi, GeoHome, GRAVITY};
+use crate::sensor_model::SensorModel;
 
 /// Approximate world magnetic field in NED, gauss (Switzerland-like mid
 /// latitude placeholder until WMM integration lands).
@@ -114,13 +115,8 @@ pub fn message_name(msg: &MavMessage) -> &'static str {
     }
 }
 
-/// Deterministic per-tick sensor noise in [-1, 1), seeded by the sample
-/// timestamp so runs stay reproducible.
-///
-/// PX4's `DataValidator` flags a sensor STALE after 100 (mag: 1000)
-/// consecutive *identical* values. A perfectly still JSBSim vehicle reports
-/// bit-constant pressure/magnetic field, which would trip that check and
-/// make PX4 refuse to stay armed. Real sensors always dither a little.
+/// Deterministic per-tick sensor noise helper.
+#[allow(dead_code)]
 fn noise01(seed: u64, salt: u64) -> f64 {
     let mut z = seed.wrapping_add(salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -129,7 +125,7 @@ fn noise01(seed: u64, salt: u64) -> f64 {
     ((z >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0
 }
 
-pub fn hil_sensor_message(
+pub fn hil_sensor_message_legacy(
     state: &VehicleState,
     telemetry: &FdmTelemetry,
     time_usec: u64,
@@ -172,7 +168,7 @@ pub fn hil_sensor_message(
     })
 }
 
-pub fn hil_gps_message(state: &VehicleState, time_usec: u64) -> MavMessage {
+pub fn hil_gps_message_legacy(state: &VehicleState, time_usec: u64) -> MavMessage {
     let (_, _, yaw) = quat_to_euler(state.quat);
     let cog_deg = (yaw.to_degrees().rem_euclid(360.0)) * 100.0;
     MavMessage::HIL_GPS(HIL_GPS_DATA {
@@ -194,7 +190,7 @@ pub fn hil_gps_message(state: &VehicleState, time_usec: u64) -> MavMessage {
     })
 }
 
-pub fn hil_state_quaternion_message(
+pub fn hil_state_quaternion_message_legacy(
     state: &VehicleState,
     telemetry: &FdmTelemetry,
     time_usec: u64,
@@ -228,6 +224,146 @@ pub fn hil_state_quaternion_message(
         yacc: clamp_i16(sf[1] / GRAVITY * 1000.0),
         zacc: clamp_i16(sf[2] / GRAVITY * 1000.0),
     })
+}
+
+pub fn hil_sensor_message(
+    state: &VehicleState,
+    telemetry: &FdmTelemetry,
+    time_usec: u64,
+    _t_sim: f64,
+    sm: &mut SensorModel,
+    dt: f64,
+) -> MavMessage {
+    let q = state.quat;
+    let sf = state.specific_force_body;
+    let mag_true = quat_inverse_rotate(q, WORLD_MAG_GAUSS_NED);
+    let p_pa = if telemetry.abs_pressure_pa.is_finite() && telemetry.abs_pressure_pa > 0.0 {
+        telemetry.abs_pressure_pa
+    } else {
+        101_325.0
+    };
+    let temp_k = if telemetry.temperature_k.is_finite() && telemetry.temperature_k > 0.0 {
+        telemetry.temperature_k
+    } else {
+        288.15
+    };
+    let rho = p_pa / (287.05 * temp_k);
+    let diff_pressure_pa = 0.5 * rho * telemetry.airspeed_mps * telemetry.airspeed_mps;
+    let seed = time_usec;
+
+    // Sensor models: accel (m/s^2), gyro (rad/s), mag (gauss), pressure (Pa),
+    // diff pressure (Pa). All include bias / scale / random-walk / white noise
+    // configured by the vehicle's `sensors` block.
+    let acc = sm.accel_body(sf, seed, dt);
+    let gyro = sm.gyro_body(state.omega_body, seed, dt);
+    let mag = sm.mag_body(mag_true, seed, dt);
+    let p_pa_meas = sm.pressure(p_pa, seed, dt);
+    let diff_meas = sm.diff_pressure(diff_pressure_pa, seed, dt);
+    let pressure_alt_m = pressure_altitude_m(p_pa_meas);
+
+    MavMessage::HIL_SENSOR(HIL_SENSOR_DATA {
+        time_usec,
+        xacc: acc[0] as f32,
+        yacc: acc[1] as f32,
+        zacc: acc[2] as f32,
+        xgyro: gyro[0] as f32,
+        ygyro: gyro[1] as f32,
+        zgyro: gyro[2] as f32,
+        xmag: mag[0] as f32,
+        ymag: mag[1] as f32,
+        zmag: mag[2] as f32,
+        abs_pressure: (p_pa_meas / 100.0) as f32,
+        diff_pressure: (diff_meas / 100.0) as f32,
+        pressure_alt: pressure_alt_m as f32,
+        temperature: (temp_k - 273.15) as f32,
+        fields_updated: HilSensorUpdatedFlags::from_bits_truncate(0x1FFF),
+    })
+}
+
+pub fn hil_gps_message(
+    state: &VehicleState,
+    home: &GeoHome,
+    time_usec: u64,
+    t_sim: f64,
+    sm: &mut SensorModel,
+) -> MavMessage {
+    let (_, _, yaw) = quat_to_euler(state.quat);
+    let cog_deg_true = yaw.to_degrees().rem_euclid(360.0);
+    let (pos_ned, vel_ned, eph, epv, cog_deg, sats) = sm.gps_fix(
+        t_sim,
+        time_usec,
+        state.pos_ned,
+        state.vel_ned,
+        cog_deg_true,
+    );
+    // Convert the measured local NED position back to geodetic.
+    let (lat, lon, alt_msl) = home.ned_to_geo(pos_ned);
+    MavMessage::HIL_GPS(HIL_GPS_DATA {
+        time_usec,
+        lat: (lat * 1e7).round() as i32,
+        lon: (lon * 1e7).round() as i32,
+        alt: (alt_msl * 1000.0).round() as i32,
+        eph: (eph.round().clamp(0.0, 65535.0)) as u16,
+        epv: (epv.round().clamp(0.0, 65535.0)) as u16,
+        vel: (state.ground_speed_mps() * 100.0)
+            .round()
+            .clamp(0.0, u16::MAX as f64) as u16,
+        vn: clamp_i16(vel_ned[0] * 100.0),
+        ve: clamp_i16(vel_ned[1] * 100.0),
+        vd: clamp_i16(vel_ned[2] * 100.0),
+        cog: (cog_deg.round().clamp(0.0, 35_999.0)) as u16,
+        fix_type: 3,
+        satellites_visible: sats,
+    })
+}
+
+pub fn hil_state_quaternion_message(
+    state: &VehicleState,
+    telemetry: &FdmTelemetry,
+    time_usec: u64,
+    _t_sim: f64,
+    sm: &mut SensorModel,
+    dt: f64,
+) -> MavMessage {
+    // NOTE: this is the *truth-state* message of the PX4 HIL API. It carries
+    // the exact attitude and (legacy) acceleration used by PX4 as a reference;
+    // the noisy sensor streams belong in HIL_SENSOR. We do not apply the sensor
+    // model here - doing so made PX4's attitude estimator diverge (roll fault).
+    let _ = (sm, dt);
+    let airspeed_cms = (telemetry.airspeed_mps.max(0.0) * 100.0)
+        .round()
+        .clamp(0.0, u16::MAX as f64) as u16;
+    MavMessage::HIL_STATE_QUATERNION(HIL_STATE_QUATERNION_DATA {
+        time_usec,
+        attitude_quaternion: [
+            state.quat[0] as f32,
+            state.quat[1] as f32,
+            state.quat[2] as f32,
+            state.quat[3] as f32,
+        ],
+        rollspeed: state.omega_body[0] as f32,
+        pitchspeed: state.omega_body[1] as f32,
+        yawspeed: state.omega_body[2] as f32,
+        lat: (state.lat_deg * 1e7).round() as i32,
+        lon: (state.lon_deg * 1e7).round() as i32,
+        alt: (state.alt_msl_m * 1000.0).round() as i32,
+        vx: clamp_i16(state.vel_ned[0] * 100.0),
+        vy: clamp_i16(state.vel_ned[1] * 100.0),
+        vz: clamp_i16(state.vel_ned[2] * 100.0),
+        ind_airspeed: airspeed_cms,
+        true_airspeed: airspeed_cms,
+        // HIL_STATE_QUATERNION carries legacy acceleration fields; mG is the
+        // convention used by ArduPilot for these fields.
+        xacc: clamp_i16(sf_accel_mg(state, 0)),
+        yacc: clamp_i16(sf_accel_mg(state, 1)),
+        zacc: clamp_i16(sf_accel_mg(state, 2)),
+    })
+}
+
+/// Acceleration in mG (ArduPilot HIL_STATE_QUATERNION convention) from the
+/// body-frame specific force, truth value (this is the state message).
+fn sf_accel_mg(state: &VehicleState, axis: usize) -> f64 {
+    state.specific_force_body[axis] / GRAVITY * 1000.0
 }
 
 pub fn pressure_altitude_m(pressure_pa: f64) -> f64 {
@@ -341,20 +477,21 @@ pub fn sys_status_message() -> MavMessage {
 }
 
 pub fn gps_raw_int_message(state: &VehicleState, time_usec: u64) -> MavMessage {
-    let MavMessage::HIL_GPS(g) = hil_gps_message(state, time_usec) else {
-        unreachable!()
-    };
+    let (_, _, yaw) = quat_to_euler(state.quat);
+    let cog_deg = (yaw.to_degrees().rem_euclid(360.0)) * 100.0;
     MavMessage::GPS_RAW_INT(GPS_RAW_INT_DATA {
         time_usec,
-        lat: g.lat,
-        lon: g.lon,
-        alt: g.alt,
-        eph: g.eph,
-        epv: g.epv,
-        vel: g.vel,
-        cog: g.cog,
+        lat: (state.lat_deg * 1e7).round() as i32,
+        lon: (state.lon_deg * 1e7).round() as i32,
+        alt: (state.alt_msl_m * 1000.0).round() as i32,
+        eph: 100,
+        epv: 100,
+        vel: (state.ground_speed_mps() * 100.0)
+            .round()
+            .clamp(0.0, u16::MAX as f64) as u16,
+        cog: (cog_deg.round().clamp(0.0, 35_999.0)) as u16,
         fix_type: GpsFixType::GPS_FIX_TYPE_3D_FIX,
-        satellites_visible: g.satellites_visible,
+        satellites_visible: 10,
     })
 }
 

@@ -56,18 +56,28 @@ start_display() {
 }
 
 # Esri World Imagery may be used but not redistributed, so the mosaic is not
-# baked into the image. Generate it on first launch (needs network) unless the
-# host mounted its own assets/terrain/terrain_albedo.png.
+# baked into the image. Generate the whole scene (DEM height + albedo + meta)
+# on first launch, from the simulator config's home position, unless the host
+# mounted its own assets/terrain files. `tools/fetch_scene.py` needs network
+# access and the rasterio/numpy/Pillow packages in the image's .venv.
 ensure_imagery() {
     local name="${GZ_ALBEDO:-terrain_albedo.png}"
-    if [ ! -f "$APP_DIR/assets/terrain/$name" ]; then
-        log "terrain imagery '$name' missing; fetching it with tools/fetch_imagery.py ..."
-        "$APP_DIR/.venv/bin/python" "$APP_DIR/tools/fetch_imagery.py" || {
-            echo "[entrypoint] ERROR: could not generate terrain/$name." >&2
-            echo "[entrypoint] Run 'python tools/fetch_imagery.py' on the host and mount" >&2
+    if [ ! -f "$APP_DIR/assets/terrain/$name" ] \
+       || [ ! -f "$APP_DIR/assets/terrain/terrain_height.png" ] \
+       || [ ! -f "$APP_DIR/assets/terrain/terrain_meta.json" ]; then
+        log "terrain scene incomplete; generating from config home with tools/fetch_scene.py ..."
+        # fetch_scene.py resolves its --config path relative to the working
+        # directory; run from the app dir so relative and absolute paths both work.
+        (cd "$APP_DIR" && "$APP_DIR/.venv/bin/python" "$APP_DIR/tools/fetch_scene.py" \
+            --config "$APP_DIR/config/px4_sitl.json" \
+            --out "$APP_DIR/assets/terrain") || {
+            echo "[entrypoint] ERROR: could not generate the terrain scene." >&2
+            echo "[entrypoint] Run 'python tools/fetch_scene.py --config config/px4_sitl.json'" >&2
+            echo "[entrypoint] on the host and mount" >&2
             echo "[entrypoint]   -v \"\$PWD/assets/terrain\":$APP_DIR/assets/terrain" >&2
             exit 1
         }
+        log "terrain scene generated (height, albedo, meta)."
     fi
 }
 

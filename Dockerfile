@@ -115,10 +115,12 @@ RUN git clone --depth 1 --branch "${PX4_TAG}" \
 
 # JSBSim venv. src/fdm/jsbsim.rs looks for <CARGO_MANIFEST_DIR>/.venv/bin/python.
 # jsbsim 1.3.3 ships a manylinux cp312 wheel, matching the image's Python 3.12.
+# rasterio + numpy + Pillow power tools/fetch_scene.py (per-home terrain
+# generation at first launch).
 RUN python3 -m venv /opt/gazebo-rs/.venv && \
     /opt/gazebo-rs/.venv/bin/pip install --no-cache-dir --upgrade pip && \
     /opt/gazebo-rs/.venv/bin/pip install --no-cache-dir \
-        jsbsim==1.3.3 numpy pillow
+        jsbsim==1.3.3 numpy pillow rasterio
 
 # Application files. Config and assets are read from /opt/gazebo-rs (the
 # compile-time manifest dir); mission/ and docker/ hold the scripts added for

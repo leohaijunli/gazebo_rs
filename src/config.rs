@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fdm::{ActuatorCommand, FdmKind};
 use crate::math::{GeoHome, Vec3};
+use crate::sensor_model::SensorModelConfig;
 
 fn default_dt() -> f64 {
     0.004
@@ -272,6 +273,10 @@ pub struct VehicleConfig {
     /// Optional per-vehicle autopilot tuning overrides (direct mode).
     #[serde(default)]
     pub autopilot: AutopilotConfig,
+    /// Optional high-fidelity sensor model (IMU/baro/mag/GPS errors). When
+    /// absent, the legacy white-noise HIL stream is used.
+    #[serde(default)]
+    pub sensors: SensorModelConfig,
     pub fdm: FdmConfig,
 }
 

@@ -22,4 +22,5 @@ pub mod link;
 pub mod main_types;
 pub mod math;
 pub mod mavlink_io;
+pub mod sensor_model;
 pub mod sim;

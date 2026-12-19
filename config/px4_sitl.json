@@ -22,6 +22,42 @@
         "type": "jsbsim",
         "model": "F450",
         "control": "quad_x"
+      },
+      "sensors": {
+        "enabled": false,
+        "imu_acc": {
+          "bias": 0.0,
+          "scale": 0.0,
+          "noise_sigma": 0.02,
+          "drift_sigma_per_s": 0.0
+        },
+        "imu_gyro": {
+          "bias": 0.0,
+          "scale": 0.0,
+          "noise_sigma": 0.002,
+          "drift_sigma_per_s": 0.0
+        },
+        "baro": {
+          "bias": 2.0,
+          "scale": 0.0,
+          "noise_sigma": 2.0,
+          "drift_sigma_per_s": 0.0
+        },
+        "mag": {
+          "bias": 0.0,
+          "scale": 0.0,
+          "noise_sigma": 0.001,
+          "drift_sigma_per_s": 0.0
+        },
+        "gps": {
+          "pos_sigma_m": 0.0,
+          "alt_sigma_m": 0.0,
+          "vel_sigma_mps": 0.0,
+          "drift_sigma_m_per_s": 0.0,
+          "satellites": 12,
+          "cog_sigma_deg": 0.0,
+          "period_s": 0.2
+        }
       }
     }
   ]

@@ -28,7 +28,8 @@ use crate::link::{IncomingPacket, Link, LinkChannel};
 use crate::math::quat_to_euler;
 use crate::mavlink_io::{
     attitude_message, decode_available, global_position_int_message, gps_raw_int_message,
-    heartbeat_message, hil_gps_message, hil_sensor_message, hil_state_quaternion_message,
+    heartbeat_message, hil_gps_message, hil_gps_message_legacy, hil_sensor_message,
+    hil_sensor_message_legacy, hil_state_quaternion_message, hil_state_quaternion_message_legacy,
     home_position_message, local_position_ned_message, mission_current_message, sys_status_message,
     vfr_hud_message,
 };
@@ -84,6 +85,7 @@ fn due(tick: u64, interval: u64) -> bool {
 struct HilVehicleState {
     command: ActuatorCommand,
     last_rx_time: Option<f64>,
+    sensors: Option<crate::sensor_model::SensorModel>,
 }
 
 struct CsvLog {
@@ -153,7 +155,19 @@ impl Simulation {
                 }
             })
             .collect();
-        let hil = (0..n).map(|_| HilVehicleState::default()).collect();
+        let hil = (0..n)
+            .map(|i| HilVehicleState {
+                command: ActuatorCommand::zero(config.vehicles[i].fdm.kind().actuator_channels()),
+                last_rx_time: None,
+                sensors: if config.vehicles[i].sensors.enabled {
+                    Some(crate::sensor_model::SensorModel::new(
+                        &config.vehicles[i].sensors,
+                    ))
+                } else {
+                    None
+                },
+            })
+            .collect();
         let last_commands = (0..n)
             .map(|i| ActuatorCommand::zero(config.vehicles[i].fdm.kind().actuator_channels()))
             .collect();
@@ -452,26 +466,72 @@ impl Simulation {
                 // PX4 Simulator MAVLink API: stream sensors only over the PX4
                 // TCP connection. Never emit a vehicle HEARTBEAT on this link.
                 if self.link.px4_connected(i) {
+                    let sm = self.hil[i].sensors.as_mut();
                     let mut msgs = Vec::with_capacity(3);
-                    msgs.push(hil_sensor_message(&state, &telem, now_us));
-                    if due(tick, rates.hil_gps) {
-                        msgs.push(hil_gps_message(&state, now_us));
-                    }
-                    if due(tick, rates.hil_state) {
-                        msgs.push(hil_state_quaternion_message(&state, &telem, now_us));
+                    match sm {
+                        Some(sm) => {
+                            // High-fidelity sensor model enabled.
+                            msgs.push(hil_sensor_message(
+                                &state, &telem, now_us, self.sim_time, sm, dt,
+                            ));
+                            if due(tick, rates.hil_gps) {
+                                msgs.push(hil_gps_message(
+                                    &state, &home, now_us, self.sim_time, sm,
+                                ));
+                            }
+                            if due(tick, rates.hil_state) {
+                                msgs.push(hil_state_quaternion_message(
+                                    &state, &telem, now_us, self.sim_time, sm, dt,
+                                ));
+                            }
+                        }
+                        None => {
+                            // Legacy HIL stream (no sensor model).
+                            msgs.push(hil_sensor_message_legacy(&state, &telem, now_us));
+                            if due(tick, rates.hil_gps) {
+                                msgs.push(hil_gps_message_legacy(&state, now_us));
+                            }
+                            if due(tick, rates.hil_state) {
+                                msgs.push(hil_state_quaternion_message_legacy(
+                                    &state, &telem, now_us,
+                                ));
+                            }
+                        }
                     }
                     let _ = self.link.send_batch(i, LinkChannel::Px4Tcp, &msgs);
                 }
             } else if self.link.udp_peer_count(i) > 0 {
                 // Generic HIL pass-through over UDP: stream HIL sensors to the
                 // learned peer(s) and accept HIL_ACTUATOR_CONTROLS back.
+                let sm = self.hil[i].sensors.as_mut();
                 let mut msgs = Vec::with_capacity(3);
-                msgs.push(hil_sensor_message(&state, &telem, now_us));
-                if due(tick, rates.hil_gps) {
-                    msgs.push(hil_gps_message(&state, now_us));
-                }
-                if due(tick, rates.hil_state) {
-                    msgs.push(hil_state_quaternion_message(&state, &telem, now_us));
+                match sm {
+                    Some(sm) => {
+                        msgs.push(hil_sensor_message(
+                            &state, &telem, now_us, self.sim_time, sm, dt,
+                        ));
+                        if due(tick, rates.hil_gps) {
+                            msgs.push(hil_gps_message(
+                                &state, &home, now_us, self.sim_time, sm,
+                            ));
+                        }
+                        if due(tick, rates.hil_state) {
+                            msgs.push(hil_state_quaternion_message(
+                                &state, &telem, now_us, self.sim_time, sm, dt,
+                            ));
+                        }
+                    }
+                    None => {
+                        msgs.push(hil_sensor_message_legacy(&state, &telem, now_us));
+                        if due(tick, rates.hil_gps) {
+                            msgs.push(hil_gps_message_legacy(&state, now_us));
+                        }
+                        if due(tick, rates.hil_state) {
+                            msgs.push(hil_state_quaternion_message_legacy(
+                                &state, &telem, now_us,
+                            ));
+                        }
+                    }
                 }
                 let _ = self.link.send_batch(i, LinkChannel::Udp, &msgs);
             }

@@ -737,6 +737,7 @@ pub fn append_trail_point(
     mut tracker: ResMut<TrailTracker>,
     visuals: Option<Res<TrailVisuals>>,
     ground: Option<Res<TrailGround>>,
+    spec: Option<Res<crate::terrain::TerrainSpec>>,
     images: Res<Assets<Image>>,
     mut commands: Commands,
 ) {
@@ -763,7 +764,12 @@ pub fn append_trail_point(
     let ground_y = ground
         .as_ref()
         .and_then(|g| images.get(&g.height))
-        .map(|img| crate::terrain::ground_height_at(img, pos.x, pos.z))
+        .map(|img| crate::terrain::ground_height_at(
+            img,
+            spec.as_deref().unwrap_or(&crate::terrain::TerrainSpec::default()),
+            pos.x,
+            pos.z,
+        ))
         .unwrap_or(0.0);
 
     // 1. Airborne bead: starts in the hot head band (age_trail re-grades it).

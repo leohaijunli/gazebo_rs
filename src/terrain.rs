@@ -1,24 +1,71 @@
 //! Terrain: build a heightfield mesh from the Copernicus GLO-30 DEM plus an
 //! Esri World Imagery aerial mosaic. See THIRD_PARTY_LICENSES.md - the albedo
-//! is generated locally by `tools/fetch_imagery.py` and is not committed.
+//! is generated locally by `tools/fetch_scene.py` and is not committed.
 
 use bevy::prelude::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::TextureFormat;
 
-/// World scale: the patch maps to this many metres (see terrain_meta.json).
-pub const PATCH_M: f32 = 3000.0;
-/// Site elevation (landing pad) in metres MSL.
-pub const PAD_HEIGHT: f32 = 19.1;
-/// Flattened landing pad radius (metres).
-pub const PAD_RADIUS: f32 = 60.0;
+/// Terrain scale + landing-pad definition for one site, read from
+/// `assets/terrain/terrain_meta.json` at startup (see `tools/fetch_scene.py`).
+/// The defaults keep the historical Saanich behaviour when no meta file exists.
+#[derive(Clone, Resource)]
+pub struct TerrainSpec {
+    /// World scale: the patch maps to this many metres.
+    pub patch_m: f32,
+    /// Site elevation (landing pad) in metres MSL.
+    pub pad_height: f32,
+    /// Flattened landing pad radius (metres).
+    pub pad_radius: f32,
+}
+
+impl Default for TerrainSpec {
+    fn default() -> Self {
+        Self {
+            patch_m: 3000.0,
+            pad_height: 19.1,
+            pad_radius: 60.0,
+        }
+    }
+}
+
+impl TerrainSpec {
+    /// Load from `assets/terrain/terrain_meta.json`; missing/invalid meta falls
+    /// back to [`TerrainSpec::default`] and logs a warning.
+    pub fn from_meta() -> Self {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/terrain/terrain_meta.json");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) => {
+                    let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).map(|x| x as f32);
+                    let pad = f("pad_height_m").or_else(|| {
+                        v.get("site").and_then(|s| s.get("pad_height_m")).and_then(|x| x.as_f64())
+                            .map(|x| x as f32)
+                    });
+                    Self {
+                        patch_m: f("patch_m").unwrap_or(3000.0),
+                        pad_height: pad.unwrap_or(19.1),
+                        pad_radius: f("pad_radius_m").unwrap_or(60.0),
+                    }
+                }
+                Err(e) => {
+                    warn!("terrain_meta.json invalid ({e}); using defaults");
+                    Self::default()
+                }
+            },
+            Err(e) => {
+                warn!("no terrain_meta.json ({e}); using default Saanich terrain");
+                Self::default()
+            }
+        }
+    }
+}
 
 /// The world origin (0,0,0) is the landing pad surface, so terrain heights are
 /// shifted down by the pad elevation. Heights above are metres MSL.
-pub fn pad_offset_y() -> f32 {
-    PAD_HEIGHT
-}
+/// The shift equals `TerrainSpec::pad_height` (see `TerrainSpec::from_meta`).
 
 /// Load the terrain heightmap via the asset server (asynchronously loaded).
 pub fn load_heightmap(assets: &AssetServer) -> Handle<Image> {
@@ -36,7 +83,8 @@ pub fn load_albedo(assets: &AssetServer) -> Handle<Image> {
 ///
 /// `img` is an 8-bit or 16-bit greyscale heightmap; the red channel maps to
 /// [HEIGHT_RANGE[0], HEIGHT_RANGE[1]] metres. The landing pad is flattened to
-/// PAD_HEIGHT and the whole mesh is shifted by -pad_offset_y() so y=0 is the pad.
+/// `spec.pad_height` and the whole mesh is shifted down by that amount so
+/// y=0 is the pad.
 /// Read one height sample in metres from a loaded heightmap.
 ///
 /// The heightmap is a 16-bit single-channel PNG encoding a signed linear
@@ -89,10 +137,10 @@ fn sample_height_m(img: &Image, idx_px: usize) -> f32 {
     }
 }
 
-pub fn heightfield_mesh(img: &Image) -> Mesh {
+pub fn heightfield_mesh(img: &Image, spec: &TerrainSpec) -> Mesh {
     let (w, h) = (img.width(), img.height());
-    let cell = PATCH_M / (w as f32 - 1.0);
-    let pad_r2 = PAD_RADIUS * PAD_RADIUS;
+    let cell = spec.patch_m / (w as f32 - 1.0);
+    let pad_r2 = spec.pad_radius * spec.pad_radius;
 
     let mut positions = Vec::with_capacity((w * h) as usize);
     let mut uvs = Vec::with_capacity((w * h) as usize);
@@ -106,10 +154,11 @@ pub fn heightfield_mesh(img: &Image) -> Mesh {
             // Flatten the landing pad with a smooth blend at the rim.
             let d2 = wx * wx + wz * wz;
             if d2 < pad_r2 * 2.25 {
-                let t = ((d2.sqrt() - PAD_RADIUS * 0.6) / (PAD_RADIUS * 0.9)).clamp(0.0, 1.0);
-                elev = PAD_HEIGHT * (1.0 - t) + elev * t;
+                let t = ((d2.sqrt() - spec.pad_radius * 0.6) / (spec.pad_radius * 0.9))
+                    .clamp(0.0, 1.0);
+                elev = spec.pad_height * (1.0 - t) + elev * t;
             }
-            positions.push([wx, elev - pad_offset_y(), wz]);
+            positions.push([wx, elev - spec.pad_height, wz]);
             uvs.push([x as f32 / (w as f32 - 1.0), z as f32 / (h as f32 - 1.0)]);
         }
     }
@@ -137,12 +186,12 @@ pub fn heightfield_mesh(img: &Image) -> Mesh {
 /// Terrain height in the bevy world frame (y=0 at the landing pad) directly
 /// below a world x/z position, matching the mesh built by [`heightfield_mesh`]
 /// (bilinear heightmap sample plus the same pad flattening).
-pub fn ground_height_at(img: &Image, wx: f32, wz: f32) -> f32 {
+pub fn ground_height_at(img: &Image, spec: &TerrainSpec, wx: f32, wz: f32) -> f32 {
     let (w, h) = (img.width(), img.height());
     if w < 2 || h < 2 {
         return 0.0;
     }
-    let cell = PATCH_M / (w as f32 - 1.0);
+    let cell = spec.patch_m / (w as f32 - 1.0);
     let fx = (wx / cell + (w as f32 - 1.0) * 0.5).clamp(0.0, (w - 1) as f32);
     let fz = (wz / cell + (h as f32 - 1.0) * 0.5).clamp(0.0, (h - 1) as f32);
     let x0 = fx.floor() as u32;
@@ -156,11 +205,11 @@ pub fn ground_height_at(img: &Image, wx: f32, wz: f32) -> f32 {
     let bot = s(x0, z1) * (1.0 - tx) + s(x1, z1) * tx;
     let mut elev = top * (1.0 - tz) + bot * tz;
     let d2 = wx * wx + wz * wz;
-    if d2 < PAD_RADIUS * PAD_RADIUS * 2.25 {
-        let t = ((d2.sqrt() - PAD_RADIUS * 0.6) / (PAD_RADIUS * 0.9)).clamp(0.0, 1.0);
-        elev = PAD_HEIGHT * (1.0 - t) + elev * t;
+    if d2 < spec.pad_radius * spec.pad_radius * 2.25 {
+        let t = ((d2.sqrt() - spec.pad_radius * 0.6) / (spec.pad_radius * 0.9)).clamp(0.0, 1.0);
+        elev = spec.pad_height * (1.0 - t) + elev * t;
     }
-    elev - pad_offset_y()
+    elev - spec.pad_height
 }
 
 /// Spawn the terrain once BOTH the heightmap and the albedo have loaded.
@@ -175,6 +224,7 @@ pub fn spawn_terrain_if_ready(
     height: &Handle<Image>,
     albedo: &Handle<Image>,
     spawned: &mut bool,
+    spec: &TerrainSpec,
 ) -> bool {
     if *spawned {
         return true;
@@ -212,7 +262,7 @@ pub fn spawn_terrain_if_ready(
             a.width(), a.height(), a.texture_descriptor.format, n, first_pixel, mid_pixel
         );
     }
-    let mesh = heightfield_mesh(himg);
+    let mesh = heightfield_mesh(himg, spec);
     info!(
         "spawning terrain: {}x{} height, albedo {}x{}",
         himg.width(),

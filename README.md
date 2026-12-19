@@ -119,10 +119,12 @@ gazebo-rs/
 │  ├─ sim.rs / fdm/            # 固定步长仿真、JSBSim 桥接后端
 │  ├─ mavlink_io.rs            # MAVLink 消息构造/解码（HIL、遥测等）
 │  ├─ autopilot.rs / link.rs / config.rs / math.rs / main_types.rs
+│  └─ sensor_model.rs            # 可配置高保真传感器模型（IMU/GPS/气压/磁）
 ├─ python/jsbsim_bridge.py     # 持久化 JSBSim 进程桥
 ├─ tools/
-│  ├─ fetch_terrain.py         # 下载 Copernicus GLO-30 DEM 生成 terrain_height.png
-│  └─ fetch_imagery.py         # 下载 Esri 影像生成 terrain_albedo.png
+│  ├─ fetch_scene.py           # 按 home 坐标生成 DEM 高度图 + Esri 影像 + meta（推荐）
+│  ├─ fetch_terrain.py         # 旧版：下载 Copernicus GLO-30 DEM 生成 terrain_height.png
+│  └─ fetch_imagery.py         # 旧版：下载 Esri 影像生成 terrain_albedo.png
 ├─ assets/
 │  ├─ aircraft/iris.stl        # 四旋翼 STL
 │  └─ terrain/                 # 高度图、法线、元数据（albedo.png 不入库，见许可）
@@ -147,11 +149,18 @@ gazebo-rs/
 `assets/terrain/terrain_height.png`、`terrain_normal.png`、`terrain_meta.json` 等已随仓库提供；卫星影像 `terrain_albedo.png` 因 Esri 许可**不能入库**，首次克隆后请生成本地纹理：
 
 ```bash
+# 推荐：按 config 的 home 坐标一次性生成 高度图 + 影像 + meta
+python tools/fetch_scene.py --config config/px4_sitl.json
+
+# 等价命令（手动指定坐标）
+python tools/fetch_scene.py --lat 48.55614 --lon -123.38194
+
+# 旧版单文件脚本（仅当只需影像或只需高度图时）
 python tools/fetch_imagery.py     # 生成 assets/terrain/terrain_albedo.png（Esri World Imagery）
 python tools/fetch_terrain.py     # 可选：重新生成 DEM 高度图（Copernicus GLO-30）
 ```
 
-原始瓦片缓存位于 `assets/_cache/`（已 gitignore）。
+原始瓦片/DEM 缓存位于 `assets/_cache/`（已 gitignore）。换一个 home 坐标只需改 `config/px4_sitl.json` 的 `home` 再跑 `fetch_scene.py --config ...`。
 
 ### 6.3 构建与运行
 
@@ -254,11 +263,11 @@ docker run --rm \
 
 - 日志目录默认为 `/opt/gazebo-rs/logs`（可由 `-e GZ_LOG_DIR=...` 覆盖）：`px4_sitl.csv`（遥测 CSV）、`px4_mission_sweep.log`（PX4 控制台及任务日志）、`gazebo_rs.log`、`px4_sitl_console.log`、`terrain_shot*.png` 等。
 - 使用 `--network host`（或显式发布端口）后，PX4 常规 MAVLink GCS 端口 `UDP 18570+instance` 可与容器外地面站通信；gazebo-rs 使用 TCP `4560`（HIL）、TCP `18571`（状态中继）、UDP `14560`。
-- **Esri 影像许可**：`.dockerignore` 排除了 `assets/terrain/terrain_albedo*` 与 `assets/_cache/`，因此构建镜像时**不会把 Esri World Imagery 派生纹理打入镜像**。容器首次以 `sim`/`mission`/`gazebo` 启动时若缺少 `terrain_albedo.png`，entrypoint 会调用 `tools/fetch_imagery.py` 在容器内联网下载生成（`GZ_ALBEDO` 可指定其他文件名）；也可以在宿主机生成后单独挂载该文件，避免重复下载：
+- **Esri 影像许可**：`.dockerignore` 排除了 `assets/terrain/terrain_albedo*` 与 `assets/_cache/`，因此构建镜像时**不会把 Esri World Imagery 派生纹理打入镜像**。容器首次以 `sim`/`mission`/`gazebo` 启动时若缺少 `terrain_albedo.png`、`terrain_height.png` 或 `terrain_meta.json`，entrypoint 会调用 `tools/fetch_scene.py --config config/px4_sitl.json` 在容器内联网下载生成整套场景（`GZ_ALBEDO` 可指定其他文件名）；也可以在宿主机生成后单独挂载该文件，避免重复下载：
   `-v "$PWD/assets/terrain/terrain_albedo.png":/opt/gazebo-rs/assets/terrain/terrain_albedo.png:ro`。
 - 可用 `--build-arg PX4_TAG=...`/`PX4_IMAGE=...`/`RUST_IMAGE=...` 替换基础镜像或 PX4 版本（需同时匹配 `px4io/px4-dev` 标签与对应 PX4 源码 tag）。
 
-> **本机验证（2026-12，WSL2 + Docker BuildKit，无 GPU/无头模式）**：镜像构建通过后，容器内实测 `gazebo` 无头模式约 3 s 完成 `simulation bound:`（llvmpipe 软件渲染，Bevy 使用 Vulkan CPU 后端），并在约 12 s / 16 s 自动生成 `terrain_shot1.png`、`terrain_shot2.png`；`sim` 模式 PX4 v1.18 SITL 经 HIL 约 6 s 进入 `Ready for takeoff`；`mission` 模式完整任务（起飞→盘旋→扫掠→返航→降落→上锁）约 170 s 结束、退出码 0，`verify` 校验 5/5 条航线、47 个 10 m 网格覆盖、终点高度 0.15 m、距起飞点 0.84 m、已上锁。截图触发不依赖帧率（`elapsed >= 时刻` 即触发一次），低帧率软渲染也不会漏拍。
+> **本机验证（2026-12，WSL2 + Docker BuildKit，无 GPU/无头模式）**：镜像构建通过后，容器内实测 `gazebo` 无头模式约 3 s 完成 `simulation bound:`（llvmpipe 软件渲染，Bevy 使用 Vulkan CPU 后端），并在约 12 s / 16 s 自动生成 `terrain_shot1.png`、`terrain_shot2.png`；`sim` 模式 PX4 v1.18 SITL 经 HIL 约 6 s 进入 `Ready for takeoff`；`mission` 模式在 `sensors.enabled=false`（默认，legacy HIL 路径）下完整任务（起飞→盘旋→扫掠→返航→降落→上锁）约 174 s 结束、退出码 0，`verify` 校验 5/5 条航线、47 个 10 m 网格覆盖、终点高度 0.15 m、距起飞点 0.69 m、已上锁。截图触发不依赖帧率（`elapsed >= 时刻` 即触发一次），低帧率软渲染也不会漏拍。开启 `sensors.enabled=true` 时，传感器模型作用于 HIL 输出；PX4 v1.18 对 IMU/GPS 误差较敏感，若任务中观测到 `Attitude failure (roll)` 或 `Compass 0 fault`，请调小 `imu_*`/`gps` 的量级或保持默认关闭（详见 7.1）。
 
 ---
 
@@ -276,7 +285,14 @@ docker run --rm \
     "input_mode": "hil",
     "hil_failsafe_timeout_s": 2.0,
     "px4_hil": { "bind": "0.0.0.0:4560" },
-    "fdm": { "type": "jsbsim", "model": "F450", "control": "quad_x" }
+    "fdm": { "type": "jsbsim", "model": "F450", "control": "quad_x" },
+    "sensors": {
+      "imu_acc": { "bias": 0.02, "scale": 0.001, "noise_sigma": 0.01, "drift_sigma_per_s": 0.0001 },
+      "imu_gyro": { "bias": -0.001, "scale": 0.0005, "noise_sigma": 0.002, "drift_sigma_per_s": 0.00005 },
+      "baro": { "bias": 3.0, "scale": 0.0002, "noise_sigma": 1.0, "drift_sigma_per_s": 0.001 },
+      "mag": { "bias": 0.0, "scale": 0.0, "noise_sigma": 0.0004, "drift_sigma_per_s": 0.0 },
+      "gps": { "pos_sigma_m": 0.2, "alt_sigma_m": 0.5, "vel_sigma_mps": 0.02, "drift_sigma_m_per_s": 0.01, "satellites": 12, "cog_sigma_deg": 0.3, "period_s": 0.2 }
+    }
   }]
 }
 ```
@@ -285,21 +301,32 @@ docker run --rm \
 - `log_csv`：飞行动力学/位姿 CSV 日志路径。
 - `fdm.type = "jsbsim"` 通过 `python/jsbsim_bridge.py` 启动 JSBSim；可换用其他 JSBSim 机型目录。
 
+### 7.1 高保真传感器模型（`sensors`）
+
+`vehicles[].sensors`（可选）为 HIL 输出配置真实感传感器误差。`enabled: false`（默认）时走**旧版 HIL 流**（与无传感器模型时行为一致，保证 stock 任务稳定）；`enabled: true` 时应用下述误差模型。所有误差逐样本由时间戳确定性哈希，相同输入产生相同流，回归可复现。
+
+- **IMU（`imu_acc` / `imu_gyro`）**：每个轴固定偏置 `bias`、尺度误差 `scale`（0.01=1%）、白噪声标准差 `noise_sigma`、以及一阶 Gauss-Markov 随机游走偏置漂移 `drift_sigma_per_s`（单位/√s）。加速度计单位 m/s²，陀螺 rad/s。
+- **气压计（`baro`）**：绝对气压偏置/尺度/噪声（Pa）；差分气压（空速）按同尺度与按比例缩小的漂移/噪声生成。
+- **磁力计（`mag`）**：硬铁偏置、软铁尺度、白噪声（gauss）。
+- **GPS（`gps`）**：初始水平/垂直位置误差 1σ（`pos_sigma_m`/`alt_sigma_m`），速度误差 1σ（`vel_sigma_mps`），位置误差的连续随机游走漂移 1σ（`drift_sigma_m_per_s`，单位 m/√s），可见卫星数 `satellites`（影响定位质量），航向抖动 1σ `cog_sigma_deg`，更新周期 `period_s`（缺省 0.2 s = 5 Hz，两次更新之间保持上次定位）。位置偏差是缓慢游走而非每次独立重采样，这样 PX4 预检的“GPS 漂移过大”检查不会误报；量级也需足够小，避免起飞后 EKF 的 GPS 创新检验失败（那会触发紧急航向重置并误报 `Compass 0 fault`）。`HIL_GPS` 的 `eph`/`epv` 按 2×1σ 上报。
+
+上述量级对应中端 MEMS/消费级 GPS；PX4 的 EKF2 会用其自带的传感器噪声矩阵处理这些误差，`Ready for takeoff` 前的预检也正常通过。
+
 ---
 
 ## 8. 地形与坐标约定
 
 - **NED（PX4/MAVLink）**：x=北，y=东，z=下；`pos_ned[2] = -高度`。
 - **Bevy 世界坐标**：x=东（`pos_ned[1]`），y=上（`-pos_ned[2]`），z=南（`-pos_ned[0]`）。
-- 高度图覆盖 3000 m × 3000 m，中心为 (0, 0)；`terrain_height.png` 为 16 位灰度（实际按 RGBA16 解码），`metres = value / 65535 * 1000 - 500`，再减去着陆场高程 19.1 m，故着陆垫表面为 y=0。
-- 着陆垫整平：在半径 60 m 内平滑过渡到 19.1 m（36 m 内完全平整，向外 54 m 内过渡到真实地形）。
+- 高度图覆盖 `patch_m`（默认 3000 m）见方的区域，中心为 (0, 0)；`terrain_height.png` 为 16 位灰度（实际按 RGBA16 解码），`metres = value / 65535 * 1000 - 500`，再减去着陆场高程，故着陆垫表面为 y=0。
+- 着陆垫整平：在半径 60 m 内平滑过渡到着陆场高程（36 m 内完全平整，向外 54 m 内过渡到真实地形）。着陆场高程与 patch 尺寸由 `assets/terrain/terrain_meta.json` 提供（由 `tools/fetch_scene.py` 按 home 坐标生成）；旧资产缺省回退 3000 m / 19.1 m。
 
 ---
 
 ## 9. 第三方数据与许可
 
 - **Copernicus GLO-30 DEM**：ESA/Copernicus 开放数据（需署名），可随仓库分发。
-- **Esri World Imagery**：© Esri 及其数据提供方。**影像可用于展示但不得作为数据集再分发**，因此 `assets/terrain/terrain_albedo.png` 与原始瓦片缓存均已加入 `.gitignore`，须由使用者本地运行 `tools/fetch_imagery.py` 生成。
+- **Esri World Imagery**：© Esri 及其数据提供方。**影像可用于展示但不得作为数据集再分发**，因此 `assets/terrain/terrain_albedo.png` 与原始瓦片缓存均已加入 `.gitignore`，须由使用者本地运行 `tools/fetch_scene.py`（或旧版 `tools/fetch_imagery.py`）生成。
 - 完整来源、许可与复现步骤见 [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)。
 
 ---
