@@ -289,20 +289,25 @@ pub fn hil_gps_message(
 ) -> MavMessage {
     let (_, _, yaw) = quat_to_euler(state.quat);
     let cog_deg_true = yaw.to_degrees().rem_euclid(360.0);
-    let (pos_ned, vel_ned, eph, epv, cog_deg, sats) = sm.gps_fix(
+    let (pos_err_ned, vel_ned, eph, epv, cog_deg, sats) = sm.gps_fix(
         t_sim,
         time_usec,
-        state.pos_ned,
+        [0.0; 3], // zero truth; gps_fix only adds its error to the NED offset
         state.vel_ned,
         cog_deg_true,
     );
-    // Convert the measured local NED position back to geodetic.
-    let (lat, lon, alt_msl) = home.ned_to_geo(pos_ned);
+    // Apply the GPS error (in NED metres) on top of the true geodetic position,
+    // so the reported lat/lon stays smooth and close to truth (a full
+    // ned_to_geo round-trip of a low-rate fix made PX4's EKF roll diverge).
+    let cos_lat = home.lat_deg.to_radians().cos().abs().max(1e-6);
+    let lat = state.lat_deg + (pos_err_ned[0] / 6378137.0).to_degrees();
+    let lon = state.lon_deg + (pos_err_ned[1] / (6378137.0 * cos_lat)).to_degrees();
+    let alt = state.alt_msl_m - pos_err_ned[2];
     MavMessage::HIL_GPS(HIL_GPS_DATA {
         time_usec,
         lat: (lat * 1e7).round() as i32,
         lon: (lon * 1e7).round() as i32,
-        alt: (alt_msl * 1000.0).round() as i32,
+        alt: (alt * 1000.0).round() as i32,
         eph: (eph.round().clamp(0.0, 65535.0)) as u16,
         epv: (epv.round().clamp(0.0, 65535.0)) as u16,
         vel: (state.ground_speed_mps() * 100.0)
